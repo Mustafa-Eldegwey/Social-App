@@ -36,7 +36,14 @@ const schema = new Schema<IUser>({
         type: Number,
         default: Gender.MALE,
         enum: Gender
-    }
+    },
+    isVerified: { type: Boolean, default: false },
+    isDeleted: { type: Boolean, default: false },
+    twoStepVerification: { type: Boolean, default: false },
+    isPrivate: { type: Boolean, default: false },
+    followers: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    following: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    bio: { type: String, trim: true, maxlength: 300 }
 });
 
 export const User = model('User', schema);

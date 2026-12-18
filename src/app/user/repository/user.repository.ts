@@ -16,6 +16,17 @@ export class UserRepository extends AbstractRepository<IUser> {
     async findbyEmail(email: string) {
         return this.findByEmail(email);
     }
+
+    async search(query: string, limit = 20) {
+        const safeQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return User.find({ isDeleted: { $ne: true }, userName: { $regex: safeQuery, $options: 'i' } })
+            .select('-password -email -__v').limit(limit);
+    }
+
+    async suggestions(userId: string, limit = 20) {
+        return User.find({ _id: { $ne: userId }, isDeleted: { $ne: true } })
+            .select('-password -email -__v').limit(limit);
+    }
 }
 
 // singleton instance of UserRepository

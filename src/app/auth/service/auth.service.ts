@@ -55,6 +55,7 @@ export class AuthService{
   const user = await this.userRepository.findByEmail(verifyAccountDto.email);// {} | null
   // 1.1 if you don't exist >> error "User not exist."
   if (!user) throw userNotExist;
+  if (user.isDeleted) throw userNotExist;
   // 1.2 if isVerified = true >> error "You already verified"
   if (user.isVerified === true) throw userAlreadyVerified;
   // 2. check otp validation
@@ -120,17 +121,18 @@ export class AuthService{
   if (user['isVerified'] === false) throw userNotVerified;
   // 2. compare password
   const match = await comparePassword(loginDto.password, user['password']);
-  if (!match) throw invalidPassword;
+  if (!match) {
+    const ttl = await cacheProvider.ttl(`${loginDto.email}:login`);
+    const attempts = Number(cachedAttempt ?? 5);
+    await cacheProvider.set(`${loginDto.email}:login`, String(Math.max(0, attempts - 1)), ttl > 0 ? ttl : toSeconds(3, 'minutes'));
+    throw invalidPassword;
+  }
+  await cacheProvider.del(`${loginDto.email}:login`);
 
 
   // 3. generate access Token
   const accessToken = generateAccessToken({ id: user._id, name: user.userName });
   const refreshToken = generateRefreshToken({ id: user._id, name: user.userName });
-
-  const ttlRemaining = await cacheProvider.ttl(`${loginDto.email}:login`);
-  const attempts = cachedAttempt ?? 5;
-  const ttl = ttlRemaining === -2 ? toSeconds(3, 'minutes') : ttlRemaining;
-  await cacheProvider.set(`${loginDto.email}:login`, String(+attempts - 1), ttl);
 
   return {
     accessToken, refreshToken
@@ -166,10 +168,10 @@ export class AuthService{
   const user = await this.userRepository.findByEmail(payload.email);
   // 3. if exists >> generate token
   if (user) {
-    return generateAccessToken({
+    return { accessToken: generateAccessToken({
       id: user._id,
       email: user.email,
-    });
+    }), refreshToken: generateRefreshToken({ id: user._id, email: user.email }) };
   }
   // 4. if not exist create user >> generate Token
   const createdUser = await this.userRepository.create({
@@ -179,10 +181,10 @@ export class AuthService{
     provider: Provider.GOOGLE,
     isVerified: true,
   } as Parameters<UserRepository["create"]>[0]);// 30%
-  return generateAccessToken({
+  return { accessToken: generateAccessToken({
     id: createdUser._id,
     email: createdUser.email,
-  });
+  }), refreshToken: generateRefreshToken({ id: createdUser._id, email: createdUser.email }) };
 }
 
 /**
@@ -195,15 +197,48 @@ export class AuthService{
   const payload = jwt.verify(token, env.jwt.secret);// throw error
   if (typeof payload === 'string') throw new AppError('Invalid refresh token payload', 401);
   const jwtPayload = payload as JwtPayload & { id?: JwtPayload["id"]; name?: string };
-  if (!jwtPayload.id) throw new AppError('Invalid refresh token payload', 401);
+  if (!jwtPayload.id || jwtPayload.tokenType !== 'refresh') throw new AppError('Invalid refresh token payload', 401);
+  if (await cacheProvider.get(`revoked:${token}`)) throw new AppError('Refresh token revoked', 401);
+  const user = await this.userRepository.getOne({ _id: jwtPayload.id } as never);
+  if (!user || user.isDeleted) throw userNotExist;
   // generate access-token 
   const accessToken = generateAccessToken({ id: jwtPayload.id, name: jwtPayload.name });
   // genreate refresh token
   const refreshToken = generateRefreshToken({ id: jwtPayload.id, name: jwtPayload.name });
+  await this.logout('', token);
   return {
     accessToken, refreshToken
   }
 }
+
+  logout = async (accessToken: string, refreshToken?: string) => {
+    for (const token of [accessToken, refreshToken].filter((value): value is string => !!value)) {
+      try {
+        const payload = jwt.decode(token) as JwtPayload | null;
+        const ttl = payload?.exp ? payload.exp - Math.floor(Date.now() / 1000) : 0;
+        if (ttl > 0) await cacheProvider.set(`revoked:${token}`, '1', ttl);
+      } catch { /* malformed token is already unusable */ }
+    }
+  }
+
+  resetPassword = async (email: string) => {
+    const user = await this.userRepository.findByEmail(email);
+    if (!user) throw userNotExist;
+    const code = generateOTPCode();
+    await cacheProvider.set(`password-reset:${user._id}`, code, toSeconds(3, 'minutes'));
+    await this.mailProvider.send(email, 'password reset code', `<p>Your password reset code is ${code}</p>`);
+  }
+
+  confirmPasswordReset = async (email: string, code: string, password: string) => {
+    const user = await this.userRepository.findByEmail(email);
+    if (!user) throw userNotExist;
+    const key = `password-reset:${user._id}`;
+    const savedCode = await cacheProvider.get(key);
+    if (!savedCode) throw otpExpired;
+    if (savedCode !== code) throw invalidCode;
+    await this.userRepository.update({ email }, { password: await hashPassword(password) });
+    await cacheProvider.del(key);
+  }
 }
 export default new AuthService();
 

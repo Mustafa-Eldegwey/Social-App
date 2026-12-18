@@ -2,7 +2,7 @@
 import argon2 from "argon2";
 import jwt, { JwtPayload } from 'jsonwebtoken';
 import { env } from "../../lib/config/env";
-import { toMs } from "../../pkg/utils/time";
+import { toMs, toSeconds } from "../../pkg/utils/time";
 import { TUserPayload } from "../../lib/interface/userPayload.interface";
 import { Response } from "express";
 
@@ -17,15 +17,15 @@ export async function comparePassword(password: string, hashedPassword: string) 
 
 export function generateAccessToken(payload: TUserPayload) {
   return jwt.sign(
-    payload, env.jwt.secret,
-    { expiresIn: toMs(1, 'hours') }
+    { ...payload, tokenType: 'access' }, env.jwt.secret,
+    { expiresIn: toSeconds(1, 'hours') }
   );
 }
 
 export function generateRefreshToken(payload: TUserPayload) {
   return jwt.sign(
-    payload, env.jwt.secret,
-    { expiresIn: toMs(7, 'days') }
+    { ...payload, tokenType: 'refresh' }, env.jwt.secret,
+    { expiresIn: toSeconds(7, 'days') }
   );
 }
 
@@ -38,6 +38,6 @@ export function setCookies(res: Response, accessToken: string, refreshToken: str
   res.cookie('refresh_token', refreshToken, {
     httpOnly: true,
     maxAge: toMs(7, 'days'),
-    path: '/api/auth/refresh-token'
+    path: '/api/auth'
   });
 }

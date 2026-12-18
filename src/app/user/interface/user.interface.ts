@@ -11,4 +11,8 @@ export interface IUser {
     isVerified?: boolean;
     isDeleted?: boolean;
     twoStepVerification: boolean;
+    isPrivate?: boolean;
+    followers?: Types.ObjectId[];
+    following?: Types.ObjectId[];
+    bio?: string;
 }
